@@ -98,6 +98,94 @@ async function main() {
   const groupTexts = [...firstCard.querySelectorAll(".render-text")].map((e) => e.textContent);
   check("inline trial ZH contains replay URL", groupTexts[0].includes("https://demo.example/replay/"));
   check("inline trial buggy RU lacks URL", !groupTexts[1].includes("http"), groupTexts[1].slice(0, 120));
+  check("inline trial reports it hit the group",
+    /命中本组/.test(firstCard.querySelector(".group-trial-note").textContent));
+
+  // --- unsaved editor edits must not leak into the card trial
+  document.getElementById("ru-text").value = document.getElementById("ru-text").value.replace(
+    "one {Запись эфира уже посмотрел # зритель.}",
+    "one {Запись эфира уже посмотрел # зритель. Ссылка на запись: {replayUrl}}");
+  check("editor holds an unsaved fix of the headline branch",
+    document.getElementById("ru-text").value.includes("Ссылка на запись: {replayUrl}"));
+  firstCard.querySelector('[data-action="group-trial"]').click();
+  await waitFor(() => firstCard.querySelectorAll(".group-render .render-text").length === 2,
+    15000, "trial after unsaved editor edit");
+  const afterUnsaved = [...firstCard.querySelectorAll(".group-render .render-text")]
+    .map((e) => e.textContent);
+  check("card trial still uses the report copy, not the unsaved editor",
+    !afterUnsaved[1].includes("http"), afterUnsaved[1].slice(0, 120));
+
+  // --- change the count inside the group's own limit -> departure warning,
+  //     and the last in-group result stays visible.
+  const nInput = firstCard.querySelector(".group-n");
+  const reportMax = parseInt(nInput.getAttribute("max"), 10) || 100000;
+  nInput.value = "2"; // G01 only covers n=1 (ZH =1 / RU one mismatch at n=1)
+  firstCard.querySelector('[data-action="group-trial"]').click();
+  await waitFor(() => /已不是本组|离开本组/.test(
+    firstCard.querySelector(".group-trial-note").textContent), 15000, "leave warning");
+  check("n=2 warns that the branch pair left the group",
+    firstCard.querySelector(".group-trial-note").classList.contains("warn"));
+  const keptTexts = [...firstCard.querySelectorAll(".group-render .render-text")]
+    .map((e) => e.textContent);
+  check("left-group keeps the previous in-group result", keptTexts[1] === afterUnsaved[1],
+    keptTexts[1].slice(0, 120));
+
+  // --- a failed/out-of-range count keeps the result and offers retry
+  nInput.value = String(reportMax + 1);
+  firstCard.querySelector('[data-action="group-trial"]').click();
+  await sleep(300);
+  const retryBtn = firstCard.querySelector('[data-action="group-retry"]');
+  check("out-of-range count rejected against the report's own max",
+    firstCard.querySelector(".group-trial-note").classList.contains("err"),
+    firstCard.querySelector(".group-trial-note").textContent);
+  check("retry button offered after a failed trial", retryBtn && !retryBtn.hidden);
+  check("failed trial preserved the previous result",
+    firstCard.querySelectorAll(".group-render .render-text").length === 2);
+  nInput.value = "1";
+  retryBtn.click();
+  await waitFor(() => /命中本组/.test(
+    firstCard.querySelector(".group-trial-note").textContent), 15000, "retry success");
+  check("retry at the group count succeeds again",
+    firstCard.querySelectorAll(".group-render .render-text").length === 2);
+
+  // --- a server-side trial failure also keeps the existing result
+  const realFetch = window.fetch;
+  window.fetch = (input, init) => {
+    const url = typeof input === "string" ? input : input.url;
+    if (String(url).includes("/api/render") && init && init.method === "POST") {
+      return Promise.resolve({
+        ok: false, status: 500,
+        json: async () => ({ ok: false, error: "模拟服务端失败" }),
+      });
+    }
+    return realFetch(input, init);
+  };
+  nInput.value = "1";
+  firstCard.querySelector('[data-action="group-trial"]').click();
+  await waitFor(() => /试显失败/.test(
+    firstCard.querySelector(".group-trial-note").textContent), 15000, "server failure note");
+  check("server-side failure is reported inline",
+    firstCard.querySelector(".group-trial-note").classList.contains("err"));
+  check("server-side failure preserved the existing render",
+    firstCard.querySelectorAll(".group-render .render-text").length === 2);
+  check("retry offered after server-side failure",
+    firstCard.querySelector('[data-action="group-retry"]') &&
+    !firstCard.querySelector('[data-action="group-retry"]').hidden);
+  window.fetch = realFetch;
+  firstCard.querySelector('[data-action="group-retry"]').click();
+  await waitFor(() => /命中本组/.test(
+    firstCard.querySelector(".group-trial-note").textContent), 15000, "retry after server failure");
+  check("retry on the same card recovers from server failure",
+    firstCard.querySelectorAll(".group-render .render-text").length === 2);
+
+  // --- filter switches re-render the list; the kept result is restored
+  document.querySelector('#group-filters .filter[data-filter="missing"]').click();
+  await sleep(200);
+  document.querySelector('#group-filters .filter[data-filter="all"]').click();
+  await sleep(200);
+  const reRendered = document.querySelector('#groups .group-card[data-group-id="G01"]');
+  check("cached in-group result survives list re-render",
+    reRendered && reRendered.querySelectorAll(".group-render .render-text").length === 2);
 
   // --- global trial panel: switch to replay, n=21
   document.querySelector('#state-seg .seg-btn[data-state="replay"]').click();

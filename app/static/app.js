@@ -28,6 +28,12 @@ let groupFilter = "all";
 let lastCurrentUpdatedAt = null;
 let revSignature = "";
 let pollInFlight = false;
+// Fingerprint of the report currently displayed; used to decide whether the
+// cached in-group trial results still belong to it.
+let lastReportFingerprint = "";
+// Last successful card trial per report group id, kept across card re-renders
+// so a filter switch / list refresh (or a later failed retry) doesn't erase it.
+const groupTrialCache = new Map();
 
 function esc(value) {
   return String(value == null ? "" : value)
@@ -185,6 +191,10 @@ function renderGroups() {
     return;
   }
   root.innerHTML = groups.map(groupCardHtml).join("");
+  // Re-attach the last successful in-group trial result after a re-render
+  // (filter switch / poll-driven list refresh).
+  groups.forEach((g) => restoreGroupTrial(
+    root.querySelector(`.group-card[data-group-id="${g.id}"]`)));
 }
 
 function groupCardHtml(g) {
@@ -196,6 +206,9 @@ function groupCardHtml(g) {
   const extraChips = g.extra.length
     ? g.extra.map((p) => `<span class="chip param extra">{${esc(p)}}</span>`).join("")
     : `<span class="hint">无</span>`;
+  const combo = g.example_combo && Object.keys(g.example_combo).length
+    ? `<span class="hint">报告示例选项：${esc(Object.entries(g.example_combo).map(([k, v]) => `${k}=${v}`).join(" · "))}</span>`
+    : "";
   return `
   <article class="group-card kind-${g.kind}" data-group-id="${esc(g.id)}" data-state="${esc(g.state)}">
     <div class="group-head">
@@ -223,24 +236,42 @@ function groupCardHtml(g) {
       <span style="margin-left:10px">俄文多出：</span>${extraChips}
     </div>
     ${hint}
-    <div class="group-trial-row">
+    <div class="group-trial-row" data-group-trial="${esc(g.id)}">
       <label>试显输入（人数）
         <input class="group-n" type="number" min="0" max="${currentReport.max_count}" step="1" value="${g.example_n}" inputmode="numeric">
       </label>
       <button type="button" class="btn primary small" data-action="group-trial">🔍 点开试显</button>
-      <span class="hint">用该组的状态与所填人数，分别渲染中 / 俄现用稿</span>
+      <button type="button" class="btn ghost small" data-action="group-retry" hidden>↻ 重试</button>
+      <span class="hint">取报告生成时的中俄稿与本组映射 / 嵌套选项；人数可改为报告上限（${currentReport.max_count.toLocaleString("zh-CN")}）内的任意整数</span>
+      ${combo}
+      <div class="group-trial-note" role="status"></div>
       <div class="group-render" hidden></div>
     </div>
   </article>`;
 }
 
 function renderReport(report, sourceLabel) {
+  const fingerprint = reportFingerprint(report);
+  // A genuine new report invalidates the cached in-group trial results,
+  // but a pure re-render (filter switch / poll repaint) keeps them.
+  if (fingerprint !== lastReportFingerprint) {
+    groupTrialCache.clear();
+    lastReportFingerprint = fingerprint;
+  }
   currentReport = report;
   reportSourceLabel = sourceLabel || "";
   renderParseStatus(report);
   renderSummary(report);
   renderGroups();
   if (report.resolved_state) fillMapping(report.resolved_state);
+}
+
+function reportFingerprint(report) {
+  if (!report) return "";
+  const inputs = report.inputs || {};
+  const groups = (report.groups || []).map((g) =>
+    [g.id, g.state, g.example_n, g.zh && g.zh.signature, g.ru && g.ru.signature]);
+  return JSON.stringify([inputs.zh, inputs.ru, inputs.max_count, groups]);
 }
 
 /* ------------------------------------------------------------- trial render */
@@ -262,6 +293,96 @@ function renderColumnsHtml(render) {
         <div class="render-params">${paramChips(col.params, "ok")}</div>
       </div>`;
   }).join("") + `</div>`;
+}
+
+async function runGroupTrial(card, btn) {
+  const groupId = card.dataset.groupId;
+  const group = (currentReport.groups || []).find((g) => g.id === groupId);
+  if (!group) return;
+  const report = currentReport;
+  const input = card.querySelector(".group-n");
+  const n = parseInt(input.value, 10);
+  const box = card.querySelector(".group-render");
+  const retryBtn = card.querySelector('[data-action="group-retry"]');
+  const note = card.querySelector(".group-trial-note");
+  // Validate against the report's own upper bound, not a hard-coded 1e8.
+  if (!Number.isInteger(n) || n < 0 || n > (report.max_count || 0)) {
+    // A bad count never overwrites the last successful result.
+    note.className = "group-trial-note err";
+    note.textContent = `人数需为 0–${report.max_count.toLocaleString("zh-CN")} 的整数`;
+    if (retryBtn) retryBtn.hidden = false;
+    return;
+  }
+  btn.disabled = true;
+  if (retryBtn) retryBtn.hidden = true;
+  note.className = "group-trial-note";
+  note.textContent = "正在用报告生成时的中俄稿试显…";
+  box.hidden = false;
+  box.innerHTML = `<div class="empty-hint" style="padding:12px">正在试显…</div>`;
+  // Snapshot from the report: report-time zh/ru, max count and mapping.
+  // Never fall back to the editor or the live 现用稿 here.
+  const ins = report.inputs || {};
+  const body = {
+    state: group.state,
+    n,
+    zh: ins.zh != null ? ins.zh : "",
+    ru: ins.ru != null ? ins.ru : "",
+    combo: group.example_combo || {},
+    expect: { zh_signature: group.zh.signature, ru_signature: group.ru.signature },
+  };
+  if (report.resolved_state) body.state_cfg = report.resolved_state;
+  const previous = groupTrialCache.get(groupId);
+  try {
+    const data = await api("/api/render", { method: "POST", body });
+    const render = data.render;
+    const leftGroup = !!(render.expect && render.expect.left_group);
+    // Keep the last in-group hit for the "left the group" message; a
+    // departure render itself should not overwrite it.
+    if (!leftGroup) groupTrialCache.set(groupId, { render, n, leftGroup: false });
+    paintGroupTrial(card, leftGroup && !previous ? { render, n, leftGroup: true }
+      : (previous || groupTrialCache.get(groupId)));
+    if (leftGroup) {
+      note.className = "group-trial-note warn";
+      note.textContent = `n=${n} 的中俄命中分支已不是本组；下方保留本组最近一次命中的结果` +
+        (previous ? `（n=${previous.n}）` : "") + "。可改回本组人数再试。";
+    } else {
+      note.className = "group-trial-note ok";
+      note.textContent = `已按报告快照命中本组分支对（${group.state_label} · n=${n}）`;
+    }
+  } catch (err) {
+    // Failure keeps whatever result was already shown; the retry stays.
+    note.className = "group-trial-note err";
+    note.textContent = "试显失败：" + err.message + "（已有结果保留，可点「重试」）";
+    if (retryBtn) retryBtn.hidden = false;
+    const cachedNow = groupTrialCache.get(groupId);
+    if (cachedNow) paintGroupTrial(card, cachedNow);
+    else box.hidden = true;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function paintGroupTrial(card, cached) {
+  const box = card.querySelector(".group-render");
+  if (!cached) { box.hidden = true; box.innerHTML = ""; return; }
+  box.hidden = false;
+  box.innerHTML = renderColumnsHtml(cached.render) +
+    `<div class="group-snapshot">报告快照 · 人数 n=${cached.n}` +
+    (!cached.leftGroup ? " · 命中本组" : " · 已离开本组（保留上次命中结果）") +
+    `</div>`;
+}
+
+function restoreGroupTrial(card) {
+  if (!card) return;
+  const groupId = card.dataset.groupId;
+  const cached = groupTrialCache.get(groupId);
+  if (!cached) return;
+  paintGroupTrial(card, cached);
+  const note = card.querySelector(".group-trial-note");
+  if (note) {
+    note.className = "group-trial-note ok";
+    note.textContent = `保留上次命中本组的试显结果（n=${cached.n}）。`;
+  }
 }
 
 async function runTrial(state, n, targetEl) {
@@ -662,32 +783,10 @@ function wire() {
 
   // group row trial buttons (delegated)
   $("groups").addEventListener("click", async (ev) => {
-    const btn = ev.target.closest('[data-action="group-trial"]');
+    const btn = ev.target.closest('[data-action="group-trial"], [data-action="group-retry"]');
     if (!btn) return;
     const card = btn.closest(".group-card");
-    const state = card.dataset.state;
-    const input = card.querySelector(".group-n");
-    const n = parseInt(input.value, 10);
-    const box = card.querySelector(".group-render");
-    if (!Number.isInteger(n) || n < 0 || n > 100000000) {
-      box.hidden = false;
-      box.innerHTML = `<div class="trial-error">人数需为 0–100000000 的整数</div>`;
-      return;
-    }
-    btn.disabled = true;
-    box.hidden = false;
-    box.innerHTML = `<div class="empty-hint" style="padding:12px">正在试显…</div>`;
-    try {
-      const body = { state, n };
-      const cfg = mappingFromInputs();
-      if (cfg) body.state_cfg = cfg;
-      const data = await api("/api/render", { method: "POST", body });
-      box.innerHTML = renderColumnsHtml(data.render);
-    } catch (err) {
-      box.innerHTML = `<div class="trial-error">试显失败：${esc(err.message)}</div>`;
-    } finally {
-      btn.disabled = false;
-    }
+    await runGroupTrial(card, card.querySelector('[data-action="group-trial"]'));
   });
 
   // revision form

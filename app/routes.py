@@ -130,10 +130,27 @@ def post_render():
     if state_cfg is None:
         state_cfg = current.get("state")
     values = body.get("values") if isinstance(body.get("values"), dict) else None
+    combo = body.get("combo") if isinstance(body.get("combo"), dict) else None
     try:
-        result = render_for_input(zh, ru, state, n, state_cfg, values)
+        result = render_for_input(zh, ru, state, n, state_cfg, values, combo)
     except (CountRangeError, ICUError) as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
+
+    # Per-group cards send the branch-pair signatures of the report group
+    # they came from.  When a different count (or pinned options) resolves
+    # another branch pair, tell the UI it drifted away from that group.
+    expect = body.get("expect") if isinstance(body.get("expect"), dict) else None
+    if expect:
+        left = False
+        for col in ("zh", "ru"):
+            wanted = expect.get(f"{col}_signature")
+            if isinstance(wanted, str) and wanted != result["columns"][col]["signature"]:
+                left = True
+        result["expect"] = {
+            "zh_signature": expect.get("zh_signature"),
+            "ru_signature": expect.get("ru_signature"),
+            "left_group": left,
+        }
     return jsonify({"ok": True, "render": result})
 
 

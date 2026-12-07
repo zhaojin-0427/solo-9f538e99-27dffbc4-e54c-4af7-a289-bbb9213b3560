@@ -171,6 +171,104 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("scene", j["current"]["zh"])
         self.assertEqual(j["report"]["summary"]["groups"], 3)
 
+    # ---------------------------------------------------------- card trial
+    def test_report_snapshots_its_inputs_and_group_example(self):
+        r = self.client.post("/api/analyze", json={
+            "zh": "{a}{b}", "ru": "{a}", "max_count": 42})
+        report = r.get_json()["report"]
+        self.assertEqual(report["inputs"], {
+            "zh": "{a}{b}", "ru": "{a}", "max_count": 42})
+        self.assertEqual(report["groups"][0]["example_combo"], {})
+
+    def test_card_trial_uses_report_copy_not_live_current(self):
+        # 1) Analyse unsaved editor content in which the replay one branch is
+        #    already fixed — the card's group disappears, so use a partial fix
+        #    of a different, nested-option scenario instead.
+        zh = ("{scene, select, live {{mode, select, hd {HD live {u}} sd {SD live {u}}}}"
+              " replay {{mode, select, hd {HD replay {u}} sd {SD replay {u}}}}}")
+        edited_ru = zh.replace("sd {SD replay {u}}", "sd {SD replay}")
+        r = self.client.post("/api/analyze", json={
+            "zh": zh, "ru": edited_ru, "max_count": 5})
+        report = r.get_json()["report"]
+        group = report["groups"][0]
+        self.assertEqual(group["example_combo"], {"mode": "sd"})
+        self.assertTrue(report["resolved_state"])
+
+        # 2) Another tab replaces the live 现用稿 with a *good* copy.
+        self.client.put("/api/current", json={
+            "zh": zh, "ru": zh, "max_count": 5})
+
+        # 3) Card trial sends the report snapshot + pinned nested option.
+        r = self.client.post("/api/render", json={
+            "state": group["state"], "n": group["example_n"],
+            "zh": report["inputs"]["zh"], "ru": report["inputs"]["ru"],
+            "state_cfg": report["resolved_state"], "combo": group["example_combo"],
+            "expect": {"zh_signature": group["zh"]["signature"],
+                       "ru_signature": group["ru"]["signature"]},
+        })
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        render = r.get_json()["render"]
+        self.assertFalse(render["expect"]["left_group"])
+        # Report copy is still the buggy one (SD replay lacks {u}), even though
+        # the current draft is now fully green.
+        self.assertEqual(render["columns"]["ru"]["text"].strip(), "SD replay")
+        self.assertEqual(render["columns"]["zh"]["signature"], group["zh"]["signature"])
+        self.assertEqual(render["columns"]["ru"]["signature"], group["ru"]["signature"])
+
+    def test_card_trial_marks_departure_from_group(self):
+        zh = "{scene, select, live {L {u}} replay {R {u}}}"
+        ru = "{scene, select, live {L {u}} replay {R}}"
+        report = self.client.post("/api/analyze", json={
+            "zh": zh, "ru": ru, "max_count": 5}).get_json()["report"]
+        group = report["groups"][0]
+        self.assertEqual(group["state"], "replay")
+        # Count inside the group still hits its branch pair.
+        r = self.client.post("/api/render", json={
+            "state": "replay", "n": group["example_n"], "zh": zh, "ru": ru,
+            "state_cfg": report["resolved_state"],
+            "expect": {"zh_signature": group["zh"]["signature"],
+                       "ru_signature": group["ru"]["signature"]},
+        })
+        self.assertFalse(r.get_json()["render"]["expect"]["left_group"])
+        # Switching state leaves the group (and would also show live copy).
+        r = self.client.post("/api/render", json={
+            "state": "live", "n": group["example_n"], "zh": zh, "ru": ru,
+            "state_cfg": report["resolved_state"],
+            "expect": {"zh_signature": group["zh"]["signature"],
+                       "ru_signature": group["ru"]["signature"]},
+        })
+        self.assertTrue(r.get_json()["render"]["expect"]["left_group"])
+
+    def test_render_still_defaults_to_current_and_rejects_bad_combo(self):
+        r = self.client.post("/api/render", json={"state": "replay", "n": 1})
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("replay", r.get_json()["render"]["columns"]["zh"]["label"])
+        # A pinned nested option absent from the copy (and no other fallback)
+        # is a client error, not a 500 or a silent wrong-branch render.
+        zh_mode = ("{scene, select, live {{mode, select, hd {HD} sd {SD}}}"
+                   " replay {{mode, select, hd {HD} sd {SD}}}}")
+        r = self.client.post("/api/render", json={
+            "state": "live", "n": 1, "zh": zh_mode, "ru": zh_mode,
+            "combo": {"mode": "4k"},
+        })
+        self.assertEqual(r.status_code, 400)
+
+
+class PublicScenarioShapeTests(unittest.TestCase):
+    """The report's public scenarios must not leak the internal full eval."""
+
+    def test_public_scenario_has_no_template_or_trail(self):
+        from app.analysis import analyze_texts
+        from app.seed import SEED_ZH, SEED_RU
+        rep = analyze_texts(SEED_ZH, SEED_RU, 1000)
+        self.assertTrue(rep["scenarios"])
+        for s in rep["scenarios"]:
+            self.assertEqual(set(s), {
+                "id", "state", "state_label", "n", "combo", "ok",
+                "missing", "extra", "zh_signature", "ru_signature",
+            })
+        self.assertEqual(len(rep["scenarios_detail"]), len(rep["scenarios"]))
+
 
 if __name__ == "__main__":
     unittest.main()

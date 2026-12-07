@@ -486,6 +486,10 @@ def analyze_texts(zh_text: str, ru_text: str, max_count: int = 100_000,
     report: dict[str, Any] = {
         "max_count": max_count,
         "max_allowed": MAX_COUNT,
+        # Exact inputs this report was generated from.  The UI's per-group
+        # trial uses these so a card keeps showing the analysed copy + mapping
+        # even after the editors are changed or another tab swaps 现用稿.
+        "inputs": {"zh": zh_text or "", "ru": ru_text or "", "max_count": max_count},
         "parse": {
             "zh": {"ok": not zh_errors, "errors": zh_errors},
             "ru": {"ok": not ru_errors, "errors": ru_errors},
@@ -547,6 +551,7 @@ def analyze_texts(zh_text: str, ru_text: str, max_count: int = 100_000,
     missing_g = sum(1 for g in groups if g["kind"] in ("missing", "mixed"))
     extra_g = sum(1 for g in groups if g["kind"] in ("extra", "mixed"))
     report["scenarios"] = [_scenario_public(s) for s in scenarios]
+    report["scenarios_detail"] = scenarios
     report["groups"] = groups
     report["summary"] = {
         "scenarios": len(scenarios),
@@ -607,10 +612,16 @@ def _aggregate_groups(scenarios: list[dict[str, Any]], max_n: int) -> list[dict[
                 "ru": _branch_view(re_),
                 "scenario_ids": [],
                 "counts": [],
+                # (n, combo, scenario_id) of every member; lets the UI replay
+                # the exact nested-select options of the representative example.
+                "members": [],
             }
         g = buckets[key]
         g["scenario_ids"].append(s["id"])
         g["counts"].append(s["n"])
+        g["members"].append({
+            "n": s["n"], "combo": dict(s.get("combo") or {}), "id": s["id"],
+        })
 
     groups: list[dict[str, Any]] = []
     for i, key in enumerate(order, start=1):
@@ -624,6 +635,7 @@ def _aggregate_groups(scenarios: list[dict[str, Any]], max_n: int) -> list[dict[
         zh_plural = _last_plural_hit(g["zh"].get("trail"))
         hint = describe_count_hint(ru_plural or zh_plural, max_n)
         example_n = min(counts)
+        example = next((m for m in g["members"] if m["n"] == example_n), None)
         groups.append({
             "id": _group_id(i),
             "kind": kind,
@@ -632,6 +644,8 @@ def _aggregate_groups(scenarios: list[dict[str, Any]], max_n: int) -> list[dict[
             "missing": missing,
             "extra": extra,
             "example_n": example_n,
+            "example_combo": dict(example["combo"]) if example else {},
+            "example_scenario_id": example["id"] if example else None,
             "counts": counts[:24],
             "counts_total": len(counts),
             "count_hint": hint,
@@ -644,6 +658,8 @@ def _aggregate_groups(scenarios: list[dict[str, Any]], max_n: int) -> list[dict[
     groups.sort(key=lambda g: (state_rank.get(g["state"], 9), g["example_n"], g["id"]))
     for i, g in enumerate(groups, start=1):
         g["id"] = _group_id(i)
+    for g in groups:
+        g.pop("members", None)
     return groups
 
 
@@ -669,13 +685,22 @@ def _last_plural_hit(trail: list[dict] | None) -> dict[str, Any] | None:
 # ---------------------------------------------------------------- exact render
 def render_for_input(zh_text: str, ru_text: str, state: str, n: int,
                      state_cfg: dict[str, Any] | None = None,
-                     values: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Render both columns at one concrete (state, n) for trial display."""
+                     values: dict[str, Any] | None = None,
+                     combo: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Render both columns at one concrete (state, n) for trial display.
+
+    *combo* pins nested ``select`` arguments (e.g. ``{"mode": "sd"}``) so a
+    card can replay the exact branch pair its report grouped, instead of
+    falling back to whatever option the renderer would pick first.
+    """
     if state not in STATES:
         raise CountRangeError(f"状态必须是 live 或 replay，收到 {state!r}")
     n = int(n)
     if not (0 <= n <= MAX_COUNT):
         raise CountRangeError(f"人数必须在 0 到 {MAX_COUNT:,} 之间")
+    combo_values: dict[str, str] = {}
+    if isinstance(combo, dict):
+        combo_values = {str(k): str(v) for k, v in combo.items() if v is not None}
     zh_ast, zh_err = safe_parse(zh_text or "")
     ru_ast, ru_err = safe_parse(ru_text or "")
     if zh_err:
@@ -684,10 +709,14 @@ def render_for_input(zh_text: str, ru_text: str, state: str, n: int,
         raise ICUError("俄文文案解析失败：" + ru_err[0]["message"], ru_err[0].get("pos"))
     cfg = resolve_state_config(state_cfg, zh_ast, ru_ast)  # type: ignore[arg-type]
     out: dict[str, Any] = {"state": state, "state_label": STATE_LABELS[state], "n": n,
-                           "resolved_state": cfg, "columns": {}}
+                           "combo": combo_values, "resolved_state": cfg, "columns": {}}
     for col, ast, text in (("zh", zh_ast, zh_text), ("ru", ru_ast, ru_text)):
         cmap = cfg[col]
         ctx = {cmap["var"]: cmap[state]}
+        # Pin every nested select argument the card's report used, then fill
+        # any plural argument with the concrete count.
+        for name, value in combo_values.items():
+            ctx.setdefault(name, value)
         for p in iter_plurals(ast):  # type: ignore[arg-type]
             ctx.setdefault(p.name, n)
         ev = evaluate_message(ast, ctx, cmap["locale"])  # type: ignore[arg-type]

@@ -135,6 +135,46 @@ class NestedSelectTests(unittest.TestCase):
         self.assertNotIn(999, rep["witnesses"])
 
 
+class CardTrialSnapshotTests(unittest.TestCase):
+    """Report groups must embed enough to replay their branch pair exactly."""
+
+    def test_group_keeps_example_combo_of_nested_select(self):
+        zh = ("{scene, select, live {{mode, select, hd {HD live {u}} sd {SD live {u}}}}"
+              " replay {{mode, select, hd {HD replay {u}} sd {SD replay {u}}}}}")
+        ru_bad = zh.replace("sd {SD replay {u}}", "sd {SD replay}")
+        rep = analyze_texts(zh, ru_bad, 5)
+        self.assertEqual(rep["inputs"], {"zh": zh, "ru": ru_bad, "max_count": 5})
+        group = rep["groups"][0]
+        self.assertEqual(group["example_combo"], {"mode": "sd"})
+        self.assertIn("select:mode=sd", group["zh"]["signature"])
+        self.assertEqual(group["example_scenario_id"], group["scenario_ids"][0])
+
+        out = render_for_input(zh, ru_bad, group["state"], group["example_n"],
+                               rep["resolved_state"], None, group["example_combo"])
+        self.assertEqual(out["columns"]["zh"]["signature"], group["zh"]["signature"])
+        self.assertEqual(out["columns"]["ru"]["signature"], group["ru"]["signature"])
+
+    def test_without_pinned_combo_another_option_is_rendered(self):
+        zh = ("{scene, select, live {{mode, select, hd {HD live {u}} sd {SD live {u}}}}"
+              " replay {{mode, select, hd {HD replay {u}} sd {SD replay {u}}}}}")
+        ru_bad = zh.replace("hd {HD replay {u}}", "hd {HD replay}")
+        rep = analyze_texts(zh, ru_bad, 5)
+        group = rep["groups"][0]
+        self.assertEqual(group["example_combo"], {"mode": "hd"})
+        # Pinning every nested select value reproduces the group; any single
+        # wrong option resolves a different branch pair.
+        out_sd = render_for_input(zh, ru_bad, group["state"], group["example_n"],
+                                  rep["resolved_state"], None, {"mode": "sd"})
+        self.assertNotEqual(out_sd["columns"]["zh"]["signature"],
+                            group["zh"]["signature"])
+
+    def test_render_combo_rejects_missing_option(self):
+        from app.analysis import ICUError
+        zh = "{scene, select, live {{mode, select, hd {HD} sd {SD}}} replay {R}}"
+        with self.assertRaises(ICUError):
+            render_for_input(zh, zh, "live", 1, None, None, {"mode": "4k"})
+
+
 class BruteForceCoverageTests(unittest.TestCase):
     """Symbolic branch-complete witness set must not miss any parity class."""
 

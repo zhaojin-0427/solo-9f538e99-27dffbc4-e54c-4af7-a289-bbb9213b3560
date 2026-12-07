@@ -238,6 +238,11 @@ textarea {
 .group-render { flex-basis: 100%; }
 .group-render .render-grid { grid-template-columns: 1fr 1fr; }
 .group-render .render-text { font-size: 13.5px; padding: 10px 12px; }
+.group-trial-note { flex-basis: 100%; font-size: 12.3px; color: var(--ink-soft); }
+.group-trial-note.ok { color: var(--ok); }
+.group-trial-note.warn { color: var(--warn); font-weight: 600; }
+.group-trial-note.err { color: var(--reject); font-weight: 600; }
+.group-snapshot { margin-top: 6px; font-size: 11.5px; color: var(--muted); font-family: var(--mono); }
 .trial-error { color: var(--reject); font-size: 12.5px; font-weight: 600; }
 
 /* ---------------------------------------------------------------- revisions */

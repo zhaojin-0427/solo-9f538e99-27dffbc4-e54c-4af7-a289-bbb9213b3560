@@ -46,9 +46,9 @@ bash scripts/selftest.sh 8000
 单独运行：
 
 ```bash
-.venv/bin/python -m unittest discover -s tests -v     # 41 个用例
+.venv/bin/python -m unittest discover -s tests -v     # 49 个用例
 .venv/bin/python scripts/e2e_check.py http://127.0.0.1:8000   # 53 项 HTTP 检查
-node scripts/ui_dom_smoke.cjs http://127.0.0.1:8000     # 可选：jsdom 驱动真实页面
+node scripts/ui_dom_smoke.cjs http://127.0.0.1:8000     # 可选：jsdom 驱动真实页面（34 项）
 ```
 
 `ui_dom_smoke.cjs` 需要 jsdom（开发期依赖，不进 Docker 镜像）：
@@ -68,12 +68,18 @@ node /workspace/scripts/ui_dom_smoke.cjs
    zh/ru/en）。
 2. **② 同状态同人数试显**：顶部切换直播 / 回放，输入任意人数（含快捷筹码 0/1/2/21/
    100/10000/上限），两栏用同一 `(state, n)` 渲染，占位符替换为示例值，并显示命中
-   分支路径与变量名。该面板始终取**服务器现用稿**。
+   分支路径与变量名。该面板始终取**服务器现用稿**（与③卡片试显的报告快照不同）。
 3. **③ 分支比对结果**：摘要卡（覆盖场景 / 合格 / 差异场景 / 差异组 / 缺参组·多参组）；
    每个差异组一张卡：状态、差异类型（缺参 / 多参 / 混合）、中俄各自命中的分支路径与
    原始 ICU 正文、变量名 chips、缺 / 多变量清单、该分支在 `0..上限` 内的命中人数说明
    （俄语 one/few/many 余数规则计数与示例），以及一个**可编辑人数的「🔍 点开试显」
    输入**，展开后在组内并排渲染两栏。可用「仅缺参 / 仅多参」筛选。
+   卡片试显取**报告生成时的中俄稿、人数上限、状态映射与本组的嵌套 `select` 选项**
+   （`report.inputs` / `report.resolved_state` / `group.example_combo`），因此编辑器有
+   未保存改动、或别的标签页换了现用稿后，仍可在原报告上复看同一分支对；人数可改为
+   报告上限内的任意整数，沿用该例的状态、映射与选项重试。若新人数 / 选项命中的分支对
+   已不是本组，卡片提示“已离开本组”，并**保留上一次命中本组的结果**；试显失败同样
+   保留已有结果，并在原卡提供「↻ 重试」。
 4. **④ 修订箱**：译员在下方表单粘贴完整俄文修订（每个浏览器标签页有独立
    `sessionStorage` 标签页 ID，提交携带 `tab_id` 与署名）；提交后立即得到“入账预检”
    结论。列表每 4 秒轮询 `/api/state`，**不同标签页 / 会话的提交与处理结果自动同步**；
@@ -128,6 +134,13 @@ one {Запись эфира уже посмотрел # зритель. Ссы�
   并给出该分支在整个区间内的命中总数与示例。**试显接口接受 `0..1e8` 的任意 n**，
   直接渲染，不受见证点限制。另有用例对 `max=300` 做了 0..300 全量暴力扫描，证明
   符号化覆盖不漏差异类别（`tests/test_analysis.py::BruteForceCoverageTests`）。
+- **报告快照与卡片试显**：`analyze_texts` 把生成报告用的 `zh` / `ru` / `max_count`
+  存进 `report.inputs`，并把每个差异组的代表场景的嵌套 `select` 选项存进
+  `group.example_combo`。`POST /api/render` 接受可选的 `zh` / `ru` / `state_cfg` /
+  `combo` ——卡片试显总是带报告快照，因此不会取到编辑器中未保存的内容或别页换过的
+  现用稿；`combo` 固定嵌套 `select` 的参数值（例如 `{"mode":"sd"}`），避免渲染器
+  按首个选项回落而丢组。请求还可带 `expect.zh_signature / ru_signature`，服务端比较
+  实际命中签名，返回 `render.expect.left_group`，供前端提示“已离开本组”。
 - **复数规则**：中文列按 CLDR zh（整数恒为 `other`，`=n` 优先）；俄文列按
   CLDR ru 的 one/few/many 余数规则；默认英语式 `one iff n==1`；显式 `=n` 最高
   优先；类别分支缺失时按 ICU 语义回落 `other`（并在提示中标注“回落”）。
@@ -157,7 +170,7 @@ one {Запись эфира уже посмотрел # зритель. Ссы�
 | GET | `/api/state` | 现用稿 + 全部修订 + 台账 + 现用稿实时报告 |
 | PUT | `/api/current` | 保存现用稿 `{zh, ru, max_count, state_cfg?}`，校验 ICU |
 | POST | `/api/analyze` | 不落库校检 `{zh, ru, max_count, state_cfg?}` → 报告 |
-| POST | `/api/render` | 单例试显 `{state:"live\|replay", n, state_cfg?}` → 两栏渲染 |
+| POST | `/api/render` | 单例试显 `{state:"live\|replay", n, zh?, ru?, state_cfg?, combo?, values?, expect?}` → 两栏渲染；缺省 `zh`/`ru` 取现用稿 |
 | POST | `/api/revisions` | 提交俄文修订 `{ru, author?, note?, tab_id?}`（解析校验 + 预检） |
 | GET | `/api/revisions/<id>` | 修订详情 |
 | POST | `/api/revisions/<id>/accept` | 按现用稿跑入账闸门；成功 200，拦截 422 |
@@ -208,16 +221,20 @@ curl -s -X POST $BASE/api/render -H 'Content-Type: application/json' \
 
 ## 7. 实测记录（本次交付前在 /workspace 实际执行）
 
-环境：Debian 12 容器、Python 3.11.2、Node v22.23.4；无 Docker CLI。
+环境：Debian 12 容器、Python 3.11.2、Node v22.23.4；无 Docker CLI，也没有 Docker
+daemon / socket（见第 8 节待补项）。为尽量贴近交付镜像，除直接在本目录启动外，还
+按 Dockerfile 的 `COPY` 内容在 `/tmp/compose-sim` 独立重建了应用目录、用固定版本
+依赖起 `gunicorn`，并让全部 HTTP / DOM 检查跑在该实例上。
 
 | 验证 | 命令 / 方式 | 结果 |
 | --- | --- | --- |
-| 单元 / 分析 / 工作流 | `.venv/bin/python -m unittest discover -s tests` | **41 tests OK**（ICU 解析 12、分析/范围/符号覆盖 18、Flask 工作流 11） |
-| 真实 WSGI 启动 | `.venv/bin/gunicorn --bind 127.0.0.1:8000 ... app.wsgi:app` | 健康检查 200，`/` 200（8.5KB），`app.js` 200（30KB），`styles.css` 200 |
+| 单元 / 分析 / 工作流 | `.venv/bin/python -m unittest discover -s tests` | **49 tests OK**（ICU 解析 12、分析 / 范围 / 符号覆盖 / 卡片快照 22、Flask 工作流 15） |
+| 真实 WSGI 启动 | `.venv/bin/gunicorn --bind 127.0.0.1:8000 ... app.wsgi:app` | 健康检查 200，`/` 200，`app.js` / `styles.css` 200 |
 | HTTP 端到端 | `python scripts/e2e_check.py`（对实跑 gunicorn） | **53 checks, 0 failures**：种子 3 组、n=1/21 缺陷复现、1 亿上限边界、坏修订 422 附例且现用稿不变、原样修订以“未修复”退回、最小修复入账（修好 2 个 D1 组、剩 D2）、完整修复全绿、手动退回原因、跨会话可见、台账、reset |
-| 真实页面 DOM 流程 | `node scripts/ui_dom_smoke.cjs`（jsdom 加载真实模板与 app.js，注入 fetch） | **20 checks, 0 failures，无未捕获页面错误**：3 组渲染、组内试显、全局试显、表单提交、卡片入账后列表刷新与编辑器同步、退回表单、筛选 |
-| 配置交付物 | PyYAML 解析 `docker-compose.yml`；Dockerfile 关键指令断言 | YAML / Dockerfile 校验通过；`requirements.txt` 固定版本已在 venv 实际安装 |
-| 容器式数据目录 | `DATA_DIR=/tmp/icu-docker-sim python -c "from app.wsgi import app ..."` | 首次启动自动建目录与 `store.json`，健康 200、种子 3 组 |
+| 真实页面 DOM 流程 | `node scripts/ui_dom_smoke.cjs`（jsdom 加载真实模板与 app.js，注入 fetch） | **34 checks, 0 failures**：3 组渲染、组内试显取报告快照、未保存编辑器改动不影响卡片、改人数跨组提示并保留结果、越界人数拦截、服务端失败保留结果且可重试、筛选重绘后结果仍在、全局试显、表单提交 / 入账 / 退回 |
+| 卡片试显专项 HTTP 复现 | 分析未保存稿（含嵌套 `select`）→ 另页换现用稿 → 带 `inputs/state_cfg/combo/expect` 调 `/api/render` | 命中报告快照与本组；改 n / 改嵌套选项返回 `left_group`，报告副本仍显示原缺陷 |
+| Compose 配置 | `docker compose config`（静态 Compose v2.32.4） | 通过：端口 8000、`./data` 挂载、健康检查、环境变量均正确展开 |
+| 镜像等效实例 | Dockerfile 的 `COPY app/` + 固定依赖，在 `/tmp/compose-sim` 独立建目录并以 `DATA_DIR=... gunicorn` 启动 | 与上表全部检查一致（e2e 53、DOM 34、卡片专项 15 均 0 失败）；首次启动自动写入种子 `store.json` |
 | 交付前清理 | 删除自测产生的 `data/store.json`、`__pycache__` | Compose 首次 `up` 将以干净种子启动 |
 
 自测过程中发现并修复的真实问题：
@@ -229,12 +246,19 @@ curl -s -X POST $BASE/api/render -H 'Content-Type: application/json' \
 3. 顶层 `''` 转义与 `=-1` 键的边界处理 → 已修正并补测试。
 4. 前端退回按钮使用 `CSS.escape`（jsdom 无此 API）→ 改为卡片内直接查询，去掉依赖。
 5. 统一了 `state_cfg` 请求字段，避免与试显接口的 `state`（状态名）语义冲突。
+6. 差异卡的「点开试显」原先只发 `state, n`，服务端回落到现用稿，且渲染时未固定
+   嵌套 `select` 选项——未保存稿会丢报告、组内会丢选项 → 改为携带报告快照与
+   `example_combo`，并新增离开本组提示与失败保留 / 重试。
+7. 修复首次重绘时缓存恢复用全局 id 查询取到错误节点 → 改为在 `#groups` 内查询。
 
 ## 8. 待补项 / 局限
 
-- **未在本沙箱实跑 Docker**：环境无 docker / compose / socket；需在装有 Docker
-  的机器执行 `docker compose up --build` 做最终冒烟（镜像为标准 `python:3.11-slim`
-  + 固定依赖，风险低）。
+- **未在本沙箱实跑 Docker Compose**：环境无 Docker daemon / socket，`dockerd` 需
+  root 权限、非 root 用户命名空间也被关闭，故无法真正 `docker compose up --build`。
+  本次用静态 `docker compose config` 校验了编排，并按 Dockerfile 的构建内容在独立目录
+  以固定依赖实跑了镜像等效实例（见第 7 节）。仍需在装有 Docker 的机器执行
+  `docker compose up --build` 做最终容器冒烟（基础镜像为标准 `python:3.11-slim`，
+  风险低）。
 - ICU 覆盖为任务所需子集：未实现 `number/date/time` 样式的真正格式化、参数内表达式、
   复杂引号嵌套与全部 CLDR locale 复数规则；`selectordinal` 目前按整数 plural 规则
   处理。如需对接真实 ICU 库，可在 `app/icu.py` 后接 `PyICU` / `@formatjs/icu-messageformat-parser`
